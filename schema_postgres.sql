@@ -40,3 +40,23 @@ CREATE INDEX IF NOT EXISTS idx_violations_type      ON violations (violation_typ
 CREATE INDEX IF NOT EXISTS idx_violations_timestamp ON violations (timestamp);
 CREATE INDEX IF NOT EXISTS idx_violations_plate     ON violations (plate_text);
 CREATE INDEX IF NOT EXISTS idx_violations_camera    ON violations (camera_id);
+
+-- =========================================================================
+-- Accidents detected by the AI classifier (Sprint 1)
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS accidents (
+    id              SERIAL PRIMARY KEY,
+    timestamp       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    location_name   TEXT,                    -- zone / lieu de la camera
+    camera_id       TEXT,
+    lat             DOUBLE PRECISION,
+    lng             DOUBLE PRECISION,
+    confidence      REAL NOT NULL,           -- probabilite d accident (0 a 1)
+    source_video    TEXT,
+    video_time_sec  REAL,                    -- moment de la premiere alarme dans la video
+    media_url       TEXT,                    -- image la plus suspecte
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_accidents_timestamp ON accidents (timestamp);
+CREATE INDEX IF NOT EXISTS idx_accidents_location  ON accidents (location_name);
