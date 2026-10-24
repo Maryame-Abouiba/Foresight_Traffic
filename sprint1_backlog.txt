@@ -1,0 +1,105 @@
+FORESIGHT TRAFFIC: AI-POWERED PREDICTIVE NAVIGATION
+SPRINT 1 BACKLOG: Business logic and AI
+Session 3 | Author: ABOUIBA Maryame
+
+Sprint goal: both AI models (accident detection and congestion forecast) work
+and are exposed through the API.
+
+Status: [DONE] [IN PROGRESS] [TODO]
+(check) = status to confirm before handing in.
+To do when the internet is back: copy these tasks into GitHub Projects.
+
+------------------------------------------------------------------------
+A. ACCIDENT MODEL
+------------------------------------------------------------------------
+[DONE]        S1-01  Choose a dataset for accident detection
+                     Done when: dataset downloaded, folders train / val / test.
+                     Note: Roboflow and the close-up photo dataset were dropped.
+[DONE]        S1-02  Prepare the data for classification (accident / normal)
+                     Done when: images counted per split and per class.
+[DONE]        S1-03  Train the classifier YOLOv8s-cls on Google Colab
+                     Done when: accident_cls_best.pt saved in models/.
+[DONE]        S1-04  Evaluate on the test set at thresholds 0.5, 0.7, 0.9
+                     Done when: results table saved for the report.
+[DONE]        S1-05  Test on 3 videos never seen in training
+                     (one accident, one calm, one congestion)
+                     Done when: diagnosis written for each video.
+[DONE]        S1-06  Choose the alarm threshold (0.98) in settings.py
+                     Done when: threshold is defined in one place only.
+[TODO]        S1-07  Collect 5 to 10 new test videos (accidents and congestion)
+                     Done when: videos stored outside the training data.
+[TODO]        S1-08  Add congestion images from other sources and train again
+                     Done when: the congestion video no longer gives a false alarm.
+
+------------------------------------------------------------------------
+B. VIDEO PIPELINE
+------------------------------------------------------------------------
+[DONE]        S1-09  Write analyze_video.py (accident, congestion or nothing)
+                     Done when: any video gets a diagnosis without its content
+                     being given.
+[DONE]        S1-10  Save each detected accident in the database
+                     Done when: a row appears in the table accidents.
+                     (check) Confirm with the real PostgreSQL server.
+[TODO]        S1-11  Plug the accident detection into the live video loop
+                     Done when: an accident is saved while a video is running.
+[DONE]        S1-12  Show recent accidents on the map (red marker, time filter)
+                     Done when: marker visible at the camera of the accident.
+
+------------------------------------------------------------------------
+C. CONGESTION HISTORY AND FORECAST
+------------------------------------------------------------------------
+[IN PROGRESS] S1-13  Store the congestion index history per zone (check)
+                     Done when: one series per zone at a fixed time step.
+[IN PROGRESS] S1-14  Clean the series: gaps and outliers with Pandas (check)
+                     Done when: no missing value in the final series.
+[TODO]        S1-15  Baseline forecast: last value and Prophet
+                     Done when: error (MAE) computed on a held-out window.
+[TODO]        S1-16  Train the GRU / LSTM model
+                     Done when: it beats the last-value baseline.
+[TODO]        S1-17  Save the model and write predict(zone, horizon)
+                     Done when: one call returns the predicted index.
+
+------------------------------------------------------------------------
+D. DATABASE
+------------------------------------------------------------------------
+[DONE]        S1-18  Create the table accidents (schema_postgres.sql)
+                     Done when: table created without touching old tables.
+[TODO]        S1-19  Create the table for predicted congestion
+                     Done when: table created, one row per zone and horizon.
+[IN PROGRESS] S1-20  Test the migration on a copy of the database
+                     Done when: old data is still there after the migration.
+
+------------------------------------------------------------------------
+E. API
+------------------------------------------------------------------------
+[TODO]        S1-21  Endpoint /accidents (filter by zone and time)
+                     Done when: returns 200 OK with the saved accidents.
+[TODO]        S1-22  Endpoint /congestion/predict
+                     Done when: returns the predicted index for a zone.
+[TODO]        S1-23  Extend the route endpoint (current index, predicted index,
+                     accident flag, reason of the detour)
+                     Done when: routing.py uses the three signals.
+[TODO]        S1-24  Test: an injected accident changes the route
+                     Done when: automated test passes.
+
+------------------------------------------------------------------------
+F. QUALITY AND PROJECT
+------------------------------------------------------------------------
+[DONE]        S1-25  Automated tests for the diagnosis and accident storage
+                     Done when: 6 tests pass.
+[DONE]        S1-26  Remove obsolete models and scripts of the old project (check)
+                     Done when: git status shows only deleted old files.
+[TODO]        S1-27  Clean requirements.txt (remove old packages, add torch,
+                     torchvision, matplotlib, pytest)
+                     Done when: pip install -r requirements.txt works in a new env.
+[TODO]        S1-28  Move this backlog to GitHub Projects (internet needed)
+                     Done when: cards are in the Kanban board with the milestone.
+[IN PROGRESS] S1-29  Write the Session 3 progress report
+                     Done when: pasted in the Class Notebook with screenshots.
+[TODO]        S1-30  Explain in the README how to get the model file
+                     (.pt files are not on GitHub)
+                     Done when: README contains the download steps.
+
+------------------------------------------------------------------------
+PRIORITY FOR NEXT SESSION: S1-21, S1-11, S1-07
+------------------------------------------------------------------------
