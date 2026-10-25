@@ -22,14 +22,27 @@ import psycopg2
 import psycopg2.extras
 
 
+def _pg_cfg(key: str, default: str = "") -> str:
+    """Read a Postgres config value from env var first, then st.secrets."""
+    val = os.environ.get(key)
+    if val:
+        return val
+    try:
+        import streamlit as st
+        return st.secrets.get(key, default)
+    except Exception:
+        return default
+
+
 def get_connection():
     return psycopg2.connect(
-        host=os.environ.get("PGHOST", "localhost"),
-        port=os.environ.get("PGPORT", "5432"),
-        dbname=os.environ.get("PGDATABASE", "traffic_ai"),
-        user=os.environ.get("PGUSER", "postgres"),
-        password=os.environ.get("PGPASSWORD", ""),
+        host=_pg_cfg("PGHOST", "localhost"),
+        port=_pg_cfg("PGPORT", "5432"),
+        dbname=_pg_cfg("PGDATABASE", "traffic_ai"),
+        user=_pg_cfg("PGUSER", "postgres"),
+        password=_pg_cfg("PGPASSWORD", ""),
     )
+
 
 
 def init_schema(conn) -> None:
