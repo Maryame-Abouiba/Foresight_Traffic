@@ -19,3 +19,8 @@ onnxruntime>=1.16.0
 psycopg2-binary>=2.9.0
 python-dotenv>=1.0.0
 pillow>=10.0.0
+pydantic>=2.0.0          # Input/output validation schemas (src/api/schemas.py)
+openpyxl
+scikit-learn
+joblib
+matplotlib

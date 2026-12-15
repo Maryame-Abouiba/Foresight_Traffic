@@ -6,8 +6,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from auth import is_admin, require_auth
-from db_utils import (
+from src.api.controllers.auth_controller import is_admin, require_auth
+from src.data.db_sqlite import (
     DB_PATH,
     create_user_by_admin,
     delete_user,
@@ -15,7 +15,7 @@ from db_utils import (
     load_users,
     setup_database,
 )
-from locations import count_available_videos, list_available_videos
+from src.data.locations import count_available_videos, list_available_videos
 from ui_styles import page_header
 
 admin_user = require_auth()
