@@ -8,7 +8,7 @@ Run with:
 
 import streamlit as st
 
-from auth import auth_page, init_session, is_admin
+from src.api.controllers.auth_controller import auth_page, init_session, is_admin
 from ui_styles import inject_global_styles
 
 st.set_page_config(

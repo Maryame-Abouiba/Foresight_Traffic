@@ -11,9 +11,9 @@ import pandas as pd
 import streamlit as st
 from streamlit_folium import st_folium
 
-from auth import require_auth
-from congestion import congestion_level_label
-from locations import (
+from src.api.controllers.auth_controller import require_auth
+from src.services.congestion_service import congestion_level_label
+from src.data.locations import (
     CASABLANCA_CENTER,
     CASABLANCA_ZONES,
     exact_coordinates,
@@ -21,8 +21,8 @@ from locations import (
     get_active_zones_by_id,
     get_source_by_video,
 )
-from ml.accident.accident_store import connect, load_accidents
-from routing import (
+from src.services.accident_service import connect, load_accidents
+from src.services.routing_service import (
     congestion_color,
     congestion_table,
     get_accident_zone_ids,

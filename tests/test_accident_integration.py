@@ -28,7 +28,7 @@ def make_video(path, mode, n=300, fps=25):
     w.release()
 
 
-P_ACC = lambda f: 0.96 if f.mean() > 150 else 0.12
+P_ACC = lambda f: 0.995 if f.mean() > 150 else 0.12
 COUNT = lambda f: 14 if 100 < f.mean() < 150 else (1 if f.mean() < 50 else 3)
 
 
@@ -41,10 +41,20 @@ def vids(tmp_path):
 
 def test_three_unlabeled_videos(vids):
     d = {n: A.analyse(vids / f"{n}.mp4", P_ACC, COUNT) for n in ("video_a", "video_b", "video_c")}
+
+    # video_a : accident visible à partir de 6 s -> alarme
     assert A.diagnose(d["video_a"]) == "ACCIDENT DETECTE"
     assert 6.0 <= d["video_a"]["first_alarm_s"] <= 7.0
-    assert A.diagnose(d["video_b"]).startswith("CONGESTION")
-    assert A.diagnose(d["video_c"]).startswith("RIEN A SIGNALER")
+
+    # video_b : trafic dense sans accident -> pas d'alarme, mais indice de congestion élevé
+    assert d["video_b"]["alarm"] is False
+    assert A.diagnose(d["video_b"]) == "PAS D'ACCIDENT"
+    assert d["video_b"]["index_mean"] >= 60  # niveau "High" ou plus (seuil de congestion_level_label)
+
+    # video_c : scène calme -> rien à signaler
+    assert d["video_c"]["alarm"] is False
+    assert A.diagnose(d["video_c"]) == "PAS D'ACCIDENT"
+    assert d["video_c"]["index_mean"] < 30  # niveau "Low"
 
 
 def test_project_congestion_index_is_used(vids):
@@ -111,3 +121,8 @@ def test_count_recent_query():
     assert S.count_recent(conn, "Casa Port", minutes=45) == 3
     sql, params = conn.log[0]
     assert sql.count("%s") == len(params) == 2 and params == [45, "Casa Port"]
+
+def test_probability_below_threshold_is_not_an_alarm(vids):
+    below = lambda f: 0.96 if f.mean() > 150 else 0.12
+    r = A.analyse(vids / "video_a.mp4", below, COUNT)
+    assert A.diagnose(r).startswith("PAS D'ACCIDENT")
