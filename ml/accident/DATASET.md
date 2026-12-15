@@ -1,4 +1,4 @@
-# Accident dataset
+﻿# Accident dataset
 
 ## Purpose
 Binary image classification (accident / normal) used to train the accident classifier of Foresight Traffic. A detected accident is treated as a congestion factor in route optimization.
@@ -24,8 +24,8 @@ Binary image classification (accident / normal) used to train the accident class
 ## Split sizes
 | Split | accident | normal | Total |
 |---|---|---|---|
-| train | TODO | TODO | TODO |
-| val | TODO | TODO | TODO |
+| train | 369 | 422 | 791 |
+| val | 46 | 52 | 98 |
 | test | 47 | 53 | 100 |
 
 ## Rules followed
