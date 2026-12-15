@@ -12,17 +12,17 @@ Binary image classification (accident / normal) used to train the accident class
 ## Classes
 | Class | Description |
 |---|---|
-| accident | CCTV frame showing a road accident |
-| normal | CCTV frame with normal traffic |
+| Accident | CCTV frame showing a road accident |
+| Non Accident | CCTV frame with normal traffic |
 
 ## Structure
     dataset/
-      train/  accident/  normal/
-      val/    accident/  normal/
-      test/   accident/  normal/
+      train/  Accident/  Non Accident/
+      val/    Accident/  Non Accident/
+      test/   Accident/  Non Accident/
 
 ## Split sizes
-| Split | accident | normal | Total |
+| Split | accident | Non Accident | Total |
 |---|---|---|---|
 | train | 369 | 422 | 791 |
 | val | 46 | 52 | 98 |
@@ -35,7 +35,7 @@ Binary image classification (accident / normal) used to train the accident class
 
 ## Reproduction
 1. Download the archive from the Kaggle page above.
-2. Extract it to a local folder (for example datasets/accident/).
+2. Extract it to a local folder (for example datasets/raw/accident_cctv/data/).
 3. Train on Google Colab with a YOLOv8s-cls model on the train and val splits.
 4. Evaluate with training/precision_recall.py (see RESULTS.md).
 
