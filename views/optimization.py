@@ -1,24 +1,31 @@
 """
 Route Optimization & Congestion Index — Driver Assistant View.
 Focused exclusively on traffic congestion calculation and alternative route suggestion.
+Accidents detected by the classifier (table `accidents`) are shown on the map.
 """
+
+from datetime import datetime, timedelta, timezone
 
 import folium
 import pandas as pd
 import streamlit as st
 from streamlit_folium import st_folium
 
-from auth import require_auth
-from locations import (
+from src.api.controllers.auth_controller import require_auth
+from src.services.congestion_service import congestion_level_label
+from src.data.locations import (
     CASABLANCA_CENTER,
     CASABLANCA_ZONES,
     exact_coordinates,
     get_active_zones,
     get_active_zones_by_id,
+    get_source_by_video,
 )
-from routing import (
+from src.services.accident_service import connect, load_accidents
+from src.services.routing_service import (
     congestion_color,
     congestion_table,
+    get_accident_zone_ids,
     load_zone_congestion,
     plan_routes,
     search_casablanca_place,
@@ -31,6 +38,48 @@ active_zones = get_active_zones()
 zones_by_id = get_active_zones_by_id()
 congestion_data = load_zone_congestion()
 
+
+# ── Accidents (table PostgreSQL `accidents`) ─────────────────────────────────
+@st.cache_data(ttl=30)
+def fetch_recent_accidents(hours: int):
+    """Return (list_of_accidents, error_message_or_None) for the past `hours`."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    try:
+        conn = connect()
+        try:
+            return load_accidents(conn, since=since, limit=200), None
+        finally:
+            conn.close()
+    except Exception as exc:
+        return [], str(exc)
+
+
+def accident_position(row: dict):
+    """GPS coordinates for an accident: from DB fields, then camera, then zone name."""
+    if row.get("lat") is not None and row.get("lng") is not None:
+        return float(row["lat"]), float(row["lng"])
+    src = get_source_by_video(row["source_video"]) if row.get("source_video") else None
+    if src is None:
+        name = (row.get("location_name") or "").strip().lower()
+        src = next((z for z in active_zones if z["name"].lower() == name), None)
+    return exact_coordinates(src) if src else None
+
+
+def group_accidents(rows: list[dict]) -> list[dict]:
+    """One marker per GPS position — most recent accident + total count."""
+    groups: dict[tuple, dict] = {}
+    for row in rows:
+        pos = accident_position(row)
+        if pos is None:
+            continue
+        if pos not in groups:
+            groups[pos] = {"pos": pos, "latest": row, "count": 0, "max_conf": 0.0}
+        groups[pos]["count"] += 1
+        groups[pos]["max_conf"] = max(groups[pos]["max_conf"], float(row["confidence"]))
+    return list(groups.values())
+
+
+# ── Page Header ───────────────────────────────────────────────────────────────
 page_header(
     "Route Optimization & Congestion",
     "Driver Assistant: Analyze real-time congestion indices and find the best alternative driving route in Casablanca.",
@@ -40,7 +89,7 @@ page_header(
     ],
 )
 
-# ── Summary KPI Cards for Driver ──────────────────────────────────────────────
+# ── KPI Cards ─────────────────────────────────────────────────────────────────
 kpi1, kpi2, kpi3, kpi4 = st.columns(4)
 
 total_zones = len(active_zones)
@@ -103,15 +152,73 @@ with col_form:
             help="Destination location or landmark in Casablanca",
         )
 
-    sensitivity = st.slider(
-        "🎚️ Congestion Avoidance Sensitivity",
+    # ── Avoid Accident Button ─────────────────────────────────────────────
+    st.markdown("---")
+    st.markdown("#### 🚧 Accident Zones")
+
+    # Initialize session state for avoid_accidents toggle
+    if "avoid_accidents_toggle" not in st.session_state:
+        st.session_state["avoid_accidents_toggle"] = False
+
+    _btn_label = (
+        "✅ Avoiding Accident Zones (click to allow)"
+        if st.session_state["avoid_accidents_toggle"]
+        else "🚨 Pass Through Accident Zones (click to avoid)"
+    )
+    _btn_type = "primary" if st.session_state["avoid_accidents_toggle"] else "secondary"
+    if st.button(_btn_label, key="toggle_avoid_accidents", use_container_width=True, type=_btn_type):
+        st.session_state["avoid_accidents_toggle"] = not st.session_state["avoid_accidents_toggle"]
+        st.rerun()
+
+    avoid_accidents = st.session_state["avoid_accidents_toggle"]
+    accident_hours = 24  # fixed 24h look-back window
+
+    if avoid_accidents:
+        st.caption("🛡️ Route will avoid zones with accidents detected in the last 24 hours.")
+    else:
+        st.caption("ℹ️ Route may pass through zones where accidents were detected.")
+
+    # ── Congestion Tolerance Slider ───────────────────────────────────────
+    st.markdown("#### 📊 Congestion Tolerance")
+    max_congestion_pct = st.slider(
+        "Maximum congestion I'll tolerate (%)",
         min_value=0,
         max_value=100,
         value=60,
-        help="Higher values steer routes further away from heavy traffic congestion zones.",
+        step=5,
+        help=(
+            "Hard limit on congestion tolerance. "
+            "**Any zone whose congestion index exceeds this value will be strictly blocked from your route.** "
+            "Zones at or below this value are allowed. "
+            "Example: set to 60 → zones with index 61+ are bypassed; zones at 60 or below are permitted. "
+            "Set to 100 to allow all zones regardless of congestion."
+        ),
+    )
+    # Color hint pill below the slider
+    if max_congestion_pct <= 30:
+        _tol_color, _tol_msg = "🟢", "Only low-congestion roads allowed (index ≤ 30)"
+    elif max_congestion_pct <= 60:
+        _tol_color, _tol_msg = "🟡", f"Moderate congestion acceptable (index ≤ {max_congestion_pct})"
+    elif max_congestion_pct <= 80:
+        _tol_color, _tol_msg = "🟠", f"High congestion tolerated (index ≤ {max_congestion_pct})"
+    else:
+        _tol_color, _tol_msg = "🔴", "All congestion levels allowed (no hard block)"
+    st.caption(f"{_tol_color} {_tol_msg}")
+
+    sensitivity = st.slider(
+        "🎚️ Route Avoidance Sensitivity",
+        min_value=0,
+        max_value=100,
+        value=60,
+        help=(
+            "Soft scoring weight only — does **not** create hard route blocks. "
+            "Higher values penalise congested zones more heavily in route comparison, "
+            "nudging the algorithm to prefer routes further from any congestion, "
+            "even when below your maximum tolerance threshold."
+        ),
     )
 
-    # Preset shortcut buttons for quick selection
+    # Preset shortcuts
     st.caption("Quick Route Presets:")
     q_b1, q_b2, q_b3 = st.columns(3)
     if q_b1.button("Casa Port ➔ Twin Center", use_container_width=True):
@@ -133,14 +240,44 @@ with col_form:
 
 with col_info:
     st.subheader("📊 Live Congestion Indices")
-    st.caption("Vehicle density measurements per zone:")
+    st.caption("Vehicle density measurements per zone — speed-adjusted:")
     cong_df = congestion_table()
     if len(cong_df):
-        st.dataframe(cong_df, use_container_width=True, hide_index=True)
+        # Style the congestion column with a color gradient
+        def _cong_style(val):
+            try:
+                v = float(val)
+            except (TypeError, ValueError):
+                return ""
+            if v <= 0:
+                return "background-color:#1e293b; color:#94a3b8"
+            if v < 30:
+                return "background-color:#14532d; color:#bbf7d0"
+            if v < 60:
+                return "background-color:#78350f; color:#fde68a"
+            if v < 80:
+                return "background-color:#7f1d1d; color:#fca5a5"
+            return "background-color:#450a0a; color:#f87171; font-weight:bold"
+
+        styled = cong_df.style.map(_cong_style, subset=["Congestion"])
+        st.dataframe(styled, use_container_width=True, hide_index=True)
     else:
         st.info("No active camera feeds detected. Route calculations will use default Casablanca zone locations.")
 
-# ── Route Calculation Logic ──────────────────────────────────────────────────
+    # Show active accident zones in sidebar
+    st.markdown("---")
+    st.markdown("#### 🚨 Recent Accident Zones")
+    acc_zone_ids = get_accident_zone_ids(hours=accident_hours if avoid_accidents else 24)
+    if acc_zone_ids:
+        all_zones_lookup = {z["id"]: z for z in CASABLANCA_ZONES}
+        all_zones_lookup.update({z["id"]: z for z in active_zones})
+        acc_zone_names = [all_zones_lookup[zid]["name"] for zid in acc_zone_ids if zid in all_zones_lookup]
+        for name in acc_zone_names:
+            st.error(f"🚨 **{name}** — accident detected")
+    else:
+        st.success("✅ No accident zones detected in the selected time window.")
+
+# ── Route Calculation Logic ───────────────────────────────────────────────────
 route_result = None
 if find_route:
     if not origin_query.strip() or not dest_query.strip():
@@ -164,7 +301,14 @@ if find_route:
                     ):
                         st.error("Departure and destination locations must be different.")
                     else:
-                        route_result = plan_routes(origin_val, dest_val, sensitivity)
+                        route_result = plan_routes(
+                            origin_val,
+                            dest_val,
+                            sensitivity=sensitivity,
+                            max_congestion_pct=max_congestion_pct,
+                            avoid_accidents=avoid_accidents,
+                            accident_hours=accident_hours,
+                        )
 
 if route_result and "error" in route_result:
     st.error(f"Route calculation error: {route_result['error']}")
@@ -191,7 +335,7 @@ if route_result:
         delta_val = f"~{route_result['alt_eta_min']} min (equivalent duration)"
 
     c2.metric(
-        "Recommended Route (Congestion-Free)",
+        "Recommended Route (Optimized)",
         f"{route_result['alt_km']} km",
         delta_val,
     )
@@ -214,11 +358,11 @@ if route_result:
         st.info("ℹ️ The direct route is currently the fastest and most efficient path under current traffic conditions.")
 
     if route_result.get("avoided_zone_ids"):
-        active_zones_by_id = {z["id"]: z for z in active_zones}
+        active_zones_by_id_local = {z["id"]: z for z in active_zones}
         names = [
-            active_zones_by_id[z]["name"]
+            active_zones_by_id_local[z]["name"]
             for z in route_result["avoided_zone_ids"]
-            if z in active_zones_by_id
+            if z in active_zones_by_id_local
         ]
         if names:
             st.warning(f"🛡️ **Successfully avoided heavy congestion areas**: {', '.join(names)}")
@@ -229,10 +373,41 @@ if route_result:
             f"**{', '.join(route_result['avoided_active_videos'])}**"
         )
 
-# ── Interactive Folium Map Section ───────────────────────────────────────────
+    # Accident avoidance notification
+    if avoid_accidents and route_result.get("accident_zone_ids"):
+        all_zones_lookup = {z["id"]: z for z in CASABLANCA_ZONES}
+        all_zones_lookup.update({z["id"]: z for z in active_zones})
+        acc_names = [
+            all_zones_lookup[zid]["name"]
+            for zid in route_result["accident_zone_ids"]
+            if zid in all_zones_lookup
+        ]
+        if acc_names:
+            st.error(
+                f"🚨 **Accident zone(s) detected on or near direct route — route rerouted away from**: "
+                f"{', '.join(acc_names)}"
+            )
+
+# ── Accident time-window selector & fetch ────────────────────────────────────
 st.divider()
 st.subheader("📍 Navigation & Traffic Map")
 
+PERIODS = {"Last hour": 1, "Last 24 hours": 24, "Last 7 days": 168}
+period_label = st.selectbox("🚨 Accidents shown on the map", list(PERIODS), index=1)
+accident_rows, accident_error = fetch_recent_accidents(PERIODS[period_label])
+accident_groups = group_accidents(accident_rows)
+
+if accident_error:
+    st.caption("⚠️ Accident database unavailable — the map shows congestion only.")
+elif accident_groups:
+    places = ", ".join(
+        sorted({g["latest"].get("location_name") or "unknown location" for g in accident_groups})
+    )
+    st.error(f"🚨 **{len(accident_rows)} accident(s) detected** ({period_label.lower()}): {places}")
+else:
+    st.caption(f"✅ No accident detected ({period_label.lower()}).")
+
+# ── Build Folium Map ──────────────────────────────────────────────────────────
 congestion = load_zone_congestion()
 if route_result:
     congestion = route_result["congestion"]
@@ -247,11 +422,15 @@ else:
 
 m = folium.Map(location=map_center, zoom_start=zoom, tiles="OpenStreetMap")
 
-# Add markers for monitored traffic congestion zones
+# Collect accident positions for quick lookup (to draw warning halos)
+accident_positions_set: set[tuple] = {tuple(g["pos"]) for g in accident_groups}
+
+# ── Congestion zone circles ───────────────────────────────────────────────────
 for zone in active_zones:
     lat, lng = exact_coordinates(zone)
     cong = congestion.get(zone["id"], 0.0)
     color = congestion_color(cong)
+    level = congestion_level_label(cong)
     folium.CircleMarker(
         location=[lat, lng],
         radius=10 + cong / 7,
@@ -259,16 +438,75 @@ for zone in active_zones:
         fill=True,
         fill_color=color,
         fill_opacity=0.7,
-        popup=(
+        popup=folium.Popup(
             f"<b>{zone['name']}</b><br>"
             f"Source: {zone.get('video_file', '—')}<br>"
-            f"Congestion Index: <b>{cong:.0f}/100</b>"
+            f"Congestion Index: <b>{cong:.0f}/100</b><br>"
+            f"Level: <b>{level}</b>",
+            max_width=240,
         ),
-        tooltip=f"{zone['name']} — Index: {cong:.0f}/100",
+        tooltip=f"{zone['name']} — Index: {cong:.0f}/100 ({level})",
     ).add_to(m)
 
+# ── Accident markers — pulsing red halo + standard icon ──────────────────────
+# Inject CSS once for the pulse animation
+pulse_css = """
+<style>
+@keyframes accidentPulse {
+  0%   { transform: scale(1);   opacity: 0.9; }
+  50%  { transform: scale(1.6); opacity: 0.3; }
+  100% { transform: scale(1);   opacity: 0.9; }
+}
+.accident-halo {
+  width: 40px; height: 40px;
+  border-radius: 50%;
+  background: rgba(220, 38, 38, 0.45);
+  border: 3px solid rgba(220, 38, 38, 0.85);
+  animation: accidentPulse 1.4s ease-in-out infinite;
+  margin-top: -20px; margin-left: -20px;
+}
+</style>
+"""
+m.get_root().html.add_child(folium.Element(pulse_css))
+
+for g in accident_groups:
+    latest = g["latest"]
+    when = latest["timestamp"]
+    when_txt = when.strftime("%d/%m/%Y %H:%M") if hasattr(when, "strftime") else str(when)
+    place = latest.get("location_name") or "Unknown location"
+    src_video = latest.get("source_video") or "—"
+    conf_pct = f"{g['max_conf']:.0%}"
+
+    # Pulsing halo (DivIcon)
+    folium.Marker(
+        location=list(g["pos"]),
+        icon=folium.DivIcon(
+            html='<div class="accident-halo"></div>',
+            icon_size=(40, 40),
+            icon_anchor=(20, 20),
+        ),
+    ).add_to(m)
+
+    # Standard red exclamation marker on top
+    folium.Marker(
+        location=list(g["pos"]),
+        popup=folium.Popup(
+            f"<b style='color:#dc2626'>🚨 Accident Detected</b><br>"
+            f"<b>Location:</b> {place}<br>"
+            f"<b>Video source:</b> {src_video}<br>"
+            f"<b>Last detection:</b> {when_txt}<br>"
+            f"<b>Confidence:</b> {conf_pct}<br>"
+            f"<b>Reports in window:</b> {g['count']}",
+            max_width=280,
+        ),
+        tooltip=f"🚨 Accident — {place} (conf: {conf_pct})",
+        icon=folium.Icon(color="red", icon="exclamation-sign", prefix="glyphicon"),
+        z_index_offset=1000,
+    ).add_to(m)
+
+# ── Route lines ───────────────────────────────────────────────────────────────
 if route_result:
-    # Direct Route line (gray dashed)
+    # Direct route — gray dashed
     folium.PolyLine(
         route_result["direct_geometry"],
         color="#94a3b8",
@@ -278,36 +516,40 @@ if route_result:
         tooltip="Direct Route (Standard)",
     ).add_to(m)
 
-    # Recommended Alternative Route line (blue or green solid)
+    # Recommended route — blue or green
     line_color = "#2563eb" if route_result["is_different"] else "#16a34a"
     folium.PolyLine(
         route_result["alt_geometry"],
         color=line_color,
         weight=6,
         opacity=0.9,
-        tooltip="Recommended Route (Smooth)",
+        tooltip="Recommended Route (Optimized)",
     ).add_to(m)
 
     o_lat, o_lng = exact_coordinates(route_result["origin"])
     d_lat, d_lng = exact_coordinates(route_result["dest"])
 
-    # Start marker
     folium.Marker(
         [o_lat, o_lng],
         popup=f"<b>Departure</b><br>{route_result['origin']['name']}",
         icon=folium.Icon(color="green", icon="play"),
     ).add_to(m)
 
-    # Destination marker
     folium.Marker(
         [d_lat, d_lng],
         popup=f"<b>Destination</b><br>{route_result['dest']['name']}",
-        icon=folium.Icon(color="red", icon="flag"),
+        icon=folium.Icon(color="blue", icon="flag"),
     ).add_to(m)
 
-st_folium(m, width=None, height=500, returned_objects=[])
+st_folium(m, width=None, height=520, returned_objects=[])
 
 st.caption(
-    "💡 **Legend**: 🟩 Green (Low congestion) | 🟧 Orange (Moderate traffic) | 🟥 Red (Heavy congestion) | "
-    "🟦 Blue Line (Recommended route) | 🩶 Dashed Gray Line (Direct route)"
+    "💡 **Legend**: "
+    "🟢 Green circle (Low congestion ≤30%) | "
+    "🟠 Orange circle (Moderate 30–60%) | "
+    "🔴 Red circle (High 60–80%) | "
+    "⚫ Dark-red circle (Severe >80%) | "
+    "🚨 Red pin + pulse (Accident detected) | "
+    "🔵 Blue line (Recommended route) | "
+    "⬜ Dashed gray line (Direct route)"
 )

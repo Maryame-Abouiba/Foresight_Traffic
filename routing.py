@@ -1,11 +1,34 @@
 """
 Road routing for Casablanca — uses OSRM silently in the background.
 Congestion data comes only from videos present in videos/.
+
+Extra options in plan_routes()
+-------------------------------
+max_congestion_pct : float  (0-100, default 100)
+    Hard threshold for congestion tolerance set by the user.
+    If a zone's live congestion index is STRICTLY GREATER than this value,
+    the zone is treated as a hard constraint — the route CANNOT pass through it.
+    If the zone's congestion index is <= max_congestion_pct, the route CAN
+    pass through it (congestion is within the user's tolerance).
+    Example: max=60 → zones with index 61+ are blocked; zones at 60 or below
+    are allowed.
+
+avoid_accidents : bool  (default False)
+    When True, zones that have a recent accident stored in the `accidents`
+    PostgreSQL table are also treated as hard constraints.
+
+sensitivity : float  (0-100, default 60)
+    Soft scoring weight only. Does NOT create hard constraints.
+    Higher values make the scoring penalise congested zones more strongly,
+    influencing which candidate route is preferred when multiple options exist.
 """
+
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -23,11 +46,18 @@ from locations import (
 OSRM_URL = "https://router.project-osrm.org/route/v1/driving"
 CONGESTION_RADIUS_KM = 0.35
 
-# Both the "Avoid congestion" slider and each zone's congestion index are
-# on the same 0-100 scale. A zone becomes a hard constraint (must be
-# avoided entirely) when the user's slider value is at or above that
-# zone's own congestion index; below it, the zone is only a soft
-# preference in the duration/congestion scoring.
+# Indices calcules par training/extract_density_series.py (cles = id des zones).
+REFERENCE_FILE = Path(__file__).resolve().parent / "data" / "congestion" / "reference.json"
+# Valeur de reference.json utilisee comme indice : "mean_index", "last_index" ou "max_index"
+CONGESTION_FIELD = "mean_index"
+
+# Hard constraint rule (max_congestion_pct):
+#   zone.congestion_index > max_congestion_pct  → zone is HARD-BLOCKED (route cannot pass)
+#   zone.congestion_index <= max_congestion_pct → zone is allowed (within user tolerance)
+#
+# Soft scoring rule (sensitivity):
+#   The sensitivity slider only affects how heavily congested zones are penalised
+#   in the route scoring step. It does NOT create any hard constraint.
 
 
 def search_casablanca_place(query: str) -> list[dict]:
@@ -38,7 +68,7 @@ def search_casablanca_place(query: str) -> list[dict]:
     # Biasing query to Casablanca, Morocco
     full_query = f"{query.strip()}, Casablanca, Morocco"
     headers = {
-        "User-Agent": "TrafficAIMorocco/1.0 (contact@trafficaimorocco.ma)"
+        "User-Agent": "ForesightTraffic/1.0 (contact@foresighttraffic.ma)"
     }
     url = "https://nominatim.openstreetmap.org/search"
     params = {
@@ -103,15 +133,34 @@ def _offset_point(lat: float, lng: float, bearing_deg: float, distance_km: float
     return math.degrees(lat2), math.degrees(lng2)
 
 
+def _load_reference_congestion() -> dict[str, float]:
+    """Indices calcules par training/extract_density_series.py (cles = id des zones)."""
+    try:
+        data = json.loads(REFERENCE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {
+        zone_id: float(values[CONGESTION_FIELD])
+        for zone_id, values in data.items()
+        if isinstance(values, dict) and CONGESTION_FIELD in values
+    }
+
+
 def load_zone_congestion() -> dict[str, float]:
     """Congestion keyed by active video zone id."""
     congestion: dict[str, float] = {}
+    reference = _load_reference_congestion()
+
+    # Ancienne source (frame_stats), gardee en secours pour les zones absentes de reference.json
     stats = load_frame_stats()
     by_video: dict[str, float] = {}
     if not stats.empty and "source_video" in stats.columns:
         by_video = stats.groupby("source_video")["congestion_index"].mean().to_dict()
 
     for zone in get_active_zones():
+        if zone["id"] in reference:
+            congestion[zone["id"]] = reference[zone["id"]]
+            continue
         vf = zone.get("video_file") or zone.get("monitoring_video")
         if vf:
             congestion[zone["id"]] = float(by_video.get(vf, 0.0))
@@ -365,12 +414,69 @@ def _route_passes_active_video(
     return False
 
 
+def get_accident_zone_ids(hours: int = 24) -> set[str]:
+    """Return the set of zone IDs that have a recent accident in the DB.
+
+    Queries the ``accidents`` PostgreSQL table and maps each accident's
+    ``location_name`` to the corresponding active-zone / CASABLANCA_ZONES id.
+    Returns an empty set if the DB is unavailable.
+    """
+    try:
+        from ml.accident.accident_store import connect, load_accidents
+        from datetime import datetime, timedelta, timezone
+
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        conn = connect()
+        try:
+            rows = load_accidents(conn, since=since, limit=500)
+        finally:
+            conn.close()
+    except Exception:
+        return set()
+
+    # Build name → zone-id mapping from all known zones
+    name_to_id: dict[str, str] = {}
+    for z in CASABLANCA_ZONES:
+        name_to_id[z["name"].lower()] = z["id"]
+    for z in get_active_zones():
+        name_to_id[z["name"].lower()] = z["id"]
+
+    accident_zone_ids: set[str] = set()
+    for row in rows:
+        loc = (row.get("location_name") or "").strip().lower()
+        if loc in name_to_id:
+            accident_zone_ids.add(name_to_id[loc])
+    return accident_zone_ids
+
+
 def plan_routes(
     origin_id_or_dict: str | dict[str, Any],
     dest_id_or_dict: str | dict[str, Any],
     sensitivity: float = 60.0,
+    max_congestion_pct: float = 100.0,
+    avoid_accidents: bool = False,
+    accident_hours: int = 24,
     provider: str = "osrm",
 ) -> dict[str, Any]:
+    """Plan a direct + recommended route between two points.
+
+    Parameters
+    ----------
+    sensitivity:
+        0-100 slider value. Used only for soft scoring — higher values make
+        congested zones weigh more heavily in the route comparison, but do NOT
+        create hard constraints. Hard blocking is controlled exclusively by
+        max_congestion_pct.
+    max_congestion_pct:
+        0-100. Hard tolerance cap set by the user.
+        Any zone whose live congestion index is STRICTLY GREATER than this
+        value is treated as a hard constraint: the route CANNOT pass through it.
+        Zones at or below this value are permitted (within tolerance).
+    avoid_accidents:
+        If True, zones with a recent accident in the DB are hard constraints.
+    accident_hours:
+        Look-back window (hours) for recent accidents.
+    """
     # Build a lookup dictionary of all possible zones (both Casablanca zones and active ones)
     zones_by_id = {}
     for z in CASABLANCA_ZONES:
@@ -400,6 +506,11 @@ def plan_routes(
     congestion = load_zone_congestion()
     active_zones = get_active_zones()
 
+    # ── Accident zones (optional hard constraint) ──────────────────────
+    accident_zone_ids: set[str] = set()
+    if avoid_accidents:
+        accident_zone_ids = get_accident_zone_ids(hours=accident_hours)
+
     try:
         raw_routes = _fetch_osrm_routes(o_lat, o_lng, d_lat, d_lng, alternatives=True)
     except Exception as exc:
@@ -409,13 +520,43 @@ def plan_routes(
     direct = min(candidates, key=lambda r: r["duration_min"])
 
     # Zones the direct route actually passes through, each with its own
-    # congestion index (0-100), on the same scale as the "Avoid congestion"
-    # slider (sensitivity). Compare the two per zone:
-    #   sensitivity >= zone congestion  -> hard constraint, must be avoided
-    #   sensitivity <  zone congestion  -> soft preference, only scored
+    # congestion index (0-100).  A zone becomes a hard constraint ONLY if:
+    #   a) zone congestion > max_congestion_pct  (user's max tolerance exceeded), OR
+    #   b) avoid_accidents=True and the zone has a recent accident in DB.
+    #
+    # The sensitivity slider does NOT create hard constraints — it only affects
+    # the soft scoring when multiple candidate routes are compared.
     zones_on_path = _zones_on_direct_path(direct["geometry"], congestion)
-    hard_zones = [zone for zone, cong in zones_on_path if sensitivity >= cong]
-    soft_zones = [zone for zone, cong in zones_on_path if sensitivity < cong]
+
+    hard_zone_set: set[str] = set()
+    soft_zone_set: set[str] = set()
+    for zone, cong in zones_on_path:
+        is_hard = (
+            cong > max_congestion_pct
+            or (avoid_accidents and zone["id"] in accident_zone_ids)
+        )
+        if is_hard:
+            hard_zone_set.add(zone["id"])
+        else:
+            soft_zone_set.add(zone["id"])
+
+    # Also mark accident zones on path as hard even if congestion is 0
+    if avoid_accidents:
+        zones_by_id_local = {z["id"]: z for _, z in [(z, z) for z in get_active_zones()] + [(z, z) for z in CASABLANCA_ZONES]}
+        for zid in accident_zone_ids:
+            zone_obj = zones_by_id.get(zid)
+            if zone_obj and zid not in hard_zone_set and zid not in soft_zone_set:
+                # Check if this accident zone is on the direct path
+                zlat, zlng = exact_coordinates(zone_obj)
+                on_path = any(
+                    haversine_km(pt[0], pt[1], zlat, zlng) <= CONGESTION_RADIUS_KM
+                    for pt in direct["geometry"][::max(1, len(direct["geometry"]) // 40)]
+                )
+                if on_path:
+                    hard_zone_set.add(zid)
+
+    hard_zones = [zones_by_id[zid] for zid in hard_zone_set if zid in zones_by_id]
+    soft_zones = [zones_by_id[zid] for zid in soft_zone_set if zid in zones_by_id]
 
     recommended = None
 
@@ -501,6 +642,7 @@ def plan_routes(
         "alt_max_congestion": round(alt_cong * 100, 1),
         "avoided_zone_ids": avoided,
         "avoided_active_videos": avoided_active_videos,
+        "accident_zone_ids": list(accident_zone_ids),
         "is_different": direct["geometry"] != recommended["geometry"],
         "direct_summary": direct.get("summary", ""),
         "alt_summary": recommended.get("summary", ""),
