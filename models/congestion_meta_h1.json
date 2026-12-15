@@ -1,0 +1,83 @@
+{
+  "horizon_h": 1,
+  "communes": {
+    "Ahl Laghlam": 0,
+    "Ain Chock": 1,
+    "Ain Sebaa": 2,
+    "Al Fida": 3,
+    "Al Idrissia": 4,
+    "Anfa": 5,
+    "Assoukhour Assawda": 6,
+    "Ben Msick": 7,
+    "Bou Chentouf": 8,
+    "Echchallalate": 9,
+    "El Maarif": 10,
+    "Hay Hassani": 11,
+    "Hay Mohammadi": 12,
+    "Lissasfa": 13,
+    "Mers Sultan": 14,
+    "Moulay Rachid": 15,
+    "Moulay Youssef": 16,
+    "Sidi Belyout": 17,
+    "Sidi Bernoussi": 18,
+    "Sidi Maarouf": 19,
+    "Sidi Moumen": 20,
+    "Sidi Othmane": 21
+  },
+  "features_full": [
+    "lag0",
+    "lag1",
+    "lag2",
+    "lag3",
+    "roll3",
+    "t_hour",
+    "t_sin",
+    "t_cos",
+    "t_weekend",
+    "t_dow",
+    "commune_id"
+  ],
+  "features_calendar": [
+    "t_hour",
+    "t_sin",
+    "t_cos",
+    "t_weekend",
+    "t_dow",
+    "commune_id"
+  ],
+  "levels": [
+    20.0,
+    33.3,
+    50.0
+  ],
+  "labels": [
+    "fluide",
+    "modéré",
+    "dense",
+    "saturé"
+  ],
+  "index": "ci = 100 * (1 - 1/TTI), TTI = temps / quantile 5% du temps",
+  "source": "Mendeley Casablanca (Waze), 1 semaine, pas horaire",
+  "cv": {
+    "persistance": {
+      "mae": 3.0087,
+      "rmse": 4.3302,
+      "acc_niveau": 0.8806
+    },
+    "moyenne_historique": {
+      "mae": 4.4874,
+      "rmse": 5.7433,
+      "acc_niveau": 0.8533
+    },
+    "calendrier": {
+      "mae": 4.5338,
+      "rmse": 5.8141,
+      "acc_niveau": 0.8576
+    },
+    "complet": {
+      "mae": 2.772,
+      "rmse": 3.7886,
+      "acc_niveau": 0.8974
+    }
+  }
+}
